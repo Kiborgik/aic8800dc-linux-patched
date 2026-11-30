@@ -3534,8 +3534,10 @@ static int rwnx_cfg80211_scan(struct wiphy *wiphy,
 	}
 
     rwnx_hw->scan_request = request;
-    if ((error = rwnx_send_scanu_req(rwnx_hw, rwnx_vif, request)))
+    if ((error = rwnx_send_scanu_req(rwnx_hw, rwnx_vif, request))) {
+        rwnx_hw->scan_request = NULL;
         return error;
+    }
 
     return 0;
 }
@@ -9397,6 +9399,7 @@ if((g_rwnx_plat->usbdev->chipid == PRODUCT_ID_AIC8801) ||
         atomic_set(&rwnx_hw->p2p_alive_timer_count, 0);
 #endif
 
+    aicwf_cca_fix_start_8800dc(rwnx_hw);
 
     return 0;
 
@@ -9431,6 +9434,8 @@ void rwnx_cfg80211_deinit(struct rwnx_hw *rwnx_hw)
     struct mm_set_stack_start_cfm set_start_cfm;
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
+
+    aicwf_cca_fix_stop_8800dc(rwnx_hw);
 
     rwnx_send_set_stack_start_req(rwnx_hw, 0, 0, 0, 0, &set_start_cfm);
 
