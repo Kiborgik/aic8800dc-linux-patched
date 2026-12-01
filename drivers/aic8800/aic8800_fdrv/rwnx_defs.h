@@ -719,6 +719,9 @@ struct rwnx_hw {
     u8 apm_vif_idx;
     u8 sta_mac_addr[6];
 
+    struct delayed_work cca_fix_work;
+    atomic_t cca_fix_due;
+
 	struct sta_tx_flowctrl sta_flowctrl[NX_REMOTE_STA_MAX];
 #if 0
 	bool he_flag;

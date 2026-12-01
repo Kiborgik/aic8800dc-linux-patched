@@ -2199,3 +2199,125 @@ void system_config_8800dc(struct rwnx_hw *rwnx_hw){
 
 }
 
+#define AICWF_CCA_FIX_CHIP_SUB_ID_U02   1
+#define AICWF_CCA_FIX_PERIOD            HZ
+#define AICWF_CCA_FIX_CFG_ADDR          0x00186d10
+#define AICWF_CCA_FIX_CFG_BASE_MASK     0x000000ff
+#define AICWF_CCA_FIX_CFG_ID_MASK       0x0000ffff
+#define AICWF_CCA_FIX_CFG_ID            0x000003c2
+#define AICWF_CCA_FIX_ED_RISE_DBM       (-62)
+#define AICWF_CCA_FIX_ED_FALL_DBM       (-65)
+#define AICWF_CCA_FIX_ED_FALL_SHIFT     12
+#define AICWF_CCA_FIX_ED_MASK           0x000ff0ff
+#define AICWF_CCA_FIX_DBM_FIELD(dbm, shift) ((u32)(u8)(s8)(dbm) << (shift))
+#define AICWF_CCA_FIX_ED_VALUE \
+    (AICWF_CCA_FIX_DBM_FIELD(AICWF_CCA_FIX_ED_RISE_DBM, 0) | \
+     AICWF_CCA_FIX_DBM_FIELD(AICWF_CCA_FIX_ED_FALL_DBM, AICWF_CCA_FIX_ED_FALL_SHIFT))
+
+static const u32 aicwf_cca_fix_signature[][2] = {
+    {0x00183b1c, AICWF_CCA_FIX_CFG_ADDR},
+    {0x001839d4, 0x3000f997},
+    {0x001839d8, 0xd0ca2b00},
+};
+
+static const u32 aicwf_cca_fix_ed_regs[] = {
+    0x4033b3ac,
+    0x4033b3d4,
+};
+
+static bool aicwf_cca_fix = true;
+module_param(aicwf_cca_fix, bool, 0444);
+MODULE_PARM_DESC(aicwf_cca_fix, "Disable the 8800DC U02 firmware's adaptive CCA and hold the energy-detect threshold at -62/-65 dBm (default: Y)");
+
+int aicwf_cca_fix_disable_adaptive_8800dc(struct rwnx_hw *rwnx_hw)
+{
+    struct dbg_mem_read_cfm cfm = {};
+    unsigned int i;
+    int ret;
+
+    for (i = 0; i < ARRAY_SIZE(aicwf_cca_fix_signature); i++) {
+        ret = rwnx_send_dbg_mem_read_req(rwnx_hw, aicwf_cca_fix_signature[i][0], &cfm);
+        if (ret)
+            return ret;
+        if (cfm.memdata != aicwf_cca_fix_signature[i][1])
+            return -ENOENT;
+    }
+
+    ret = rwnx_send_dbg_mem_read_req(rwnx_hw, AICWF_CCA_FIX_CFG_ADDR, &cfm);
+    if (ret)
+        return ret;
+    if (!(cfm.memdata & AICWF_CCA_FIX_CFG_BASE_MASK))
+        return 0;
+    if ((cfm.memdata & AICWF_CCA_FIX_CFG_ID_MASK) != AICWF_CCA_FIX_CFG_ID)
+        return -ENOENT;
+
+    ret = rwnx_send_dbg_mem_mask_write_req(rwnx_hw, AICWF_CCA_FIX_CFG_ADDR,
+                                           AICWF_CCA_FIX_CFG_BASE_MASK, 0);
+    if (!ret)
+        dev_info(rwnx_hw->dev, "firmware adaptive CCA disabled (cfg %08x)\n", cfm.memdata);
+    return ret;
+}
+
+void aicwf_cca_fix_pin_8800dc(struct rwnx_hw *rwnx_hw)
+{
+    struct dbg_mem_read_cfm cfm = {};
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(aicwf_cca_fix_ed_regs); i++) {
+        if (rwnx_send_dbg_mem_read_req(rwnx_hw, aicwf_cca_fix_ed_regs[i], &cfm))
+            return;
+        if ((cfm.memdata & AICWF_CCA_FIX_ED_MASK) == AICWF_CCA_FIX_ED_VALUE)
+            continue;
+        if (rwnx_send_dbg_mem_mask_write_req(rwnx_hw, aicwf_cca_fix_ed_regs[i],
+                                             AICWF_CCA_FIX_ED_MASK, AICWF_CCA_FIX_ED_VALUE))
+            return;
+    }
+}
+
+void aicwf_cca_fix_work_8800dc(struct work_struct *work)
+{
+    struct rwnx_hw *rwnx_hw = container_of(to_delayed_work(work), struct rwnx_hw, cca_fix_work);
+    int ret = 0;
+
+    if (atomic_xchg(&rwnx_hw->cca_fix_due, 0)) {
+        ret = aicwf_cca_fix_disable_adaptive_8800dc(rwnx_hw);
+        if (!ret)
+            aicwf_cca_fix_pin_8800dc(rwnx_hw);
+        else if (ret != -ENOENT)
+            atomic_set(&rwnx_hw->cca_fix_due, 1);
+    }
+
+    if (rwnx_hw->usbdev->state == USB_DOWN_ST ||
+        rwnx_hw->cmd_mgr->state == RWNX_CMD_MGR_STATE_CRASHED)
+        return;
+    if (ret == -ENOENT) {
+        dev_warn(rwnx_hw->dev, "firmware patch not recognised, CCA fix not applied\n");
+        return;
+    }
+    schedule_delayed_work(&rwnx_hw->cca_fix_work, AICWF_CCA_FIX_PERIOD);
+}
+
+void aicwf_cca_fix_start_8800dc(struct rwnx_hw *rwnx_hw)
+{
+    INIT_DELAYED_WORK(&rwnx_hw->cca_fix_work, aicwf_cca_fix_work_8800dc);
+    atomic_set(&rwnx_hw->cca_fix_due, 1);
+
+    if (!aicwf_cca_fix || testmode || chip_sub_id != AICWF_CCA_FIX_CHIP_SUB_ID_U02)
+        return;
+    if (rwnx_hw->usbdev->chipid != PRODUCT_ID_AIC8800DC &&
+        rwnx_hw->usbdev->chipid != PRODUCT_ID_AIC8800DW)
+        return;
+
+    schedule_delayed_work(&rwnx_hw->cca_fix_work, AICWF_CCA_FIX_PERIOD);
+}
+
+void aicwf_cca_fix_recheck_8800dc(struct rwnx_hw *rwnx_hw)
+{
+    atomic_set(&rwnx_hw->cca_fix_due, 1);
+}
+
+void aicwf_cca_fix_stop_8800dc(struct rwnx_hw *rwnx_hw)
+{
+    cancel_delayed_work_sync(&rwnx_hw->cca_fix_work);
+}
+

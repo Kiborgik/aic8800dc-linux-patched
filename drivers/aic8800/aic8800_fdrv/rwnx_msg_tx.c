@@ -392,7 +392,6 @@ static int rwnx_send_msg(struct rwnx_hw *rwnx_hw, const void *msg_params,
     struct rwnx_cmd *cmd;
     bool nonblock;
     int ret = 0;
-    u8_l empty = 0;
 
     //RWNX_DBG(RWNX_FN_ENTRY_STR);
     AICWFDBG(LOGDEBUG, "%s (%d)%s reqcfm:%d in_softirq:%d in_atomic:%d\r\n",
@@ -456,30 +455,6 @@ static int rwnx_send_msg(struct rwnx_hw *rwnx_hw, const void *msg_params,
     if (reqcfm)
         cmd->flags |= RWNX_CMD_FLAG_REQ_CFM;
 
-    if(cfm != NULL) {
-        do {
-            if(rwnx_hw->cmd_mgr->state == RWNX_CMD_MGR_STATE_CRASHED)
-		break;
-            spin_lock_bh(&rwnx_hw->cmd_mgr->lock);
-            empty = list_empty(&rwnx_hw->cmd_mgr->cmds);
-            spin_unlock_bh(&rwnx_hw->cmd_mgr->lock);
-            if(!empty) {
-		if(in_softirq()) {
-			#ifdef CONFIG_RWNX_DBG
-				AICWFDBG(LOGDEBUG, "in_softirq:check cmdqueue empty\n");
-			#endif
-			mdelay(10);
-		}
-		else {
-			#ifdef CONFIG_RWNX_DBG
-				AICWFDBG(LOGDEBUG, "check cmdqueue empty\n");
-			#endif
-			msleep(50);
-		}
-             }
-	} while(!empty);//wait for cmd queue empty
-    }
-
     if(reqcfm) {
         cmd->flags &= ~RWNX_CMD_FLAG_WAIT_ACK; // we don't need ack any more
         ret = rwnx_hw->cmd_mgr->queue(rwnx_hw->cmd_mgr, cmd);
@@ -489,6 +464,7 @@ static int rwnx_send_msg(struct rwnx_hw *rwnx_hw, const void *msg_params,
 #else
         aicwf_set_cmd_tx((void *)(rwnx_hw->usbdev), cmd->a2e_msg, sizeof(struct lmac_msg) + cmd->a2e_msg->param_len);
 #endif
+        rwnx_msg_free(rwnx_hw, msg_params);
     }
 
     if(!reqcfm || ret)
@@ -2673,7 +2649,8 @@ int rwnx_send_scanu_req(struct rwnx_hw *rwnx_hw, struct rwnx_vif *rwnx_vif,
                    	*/
 
                 if (add_if_cfm.status != 0) {
-                    return -EIO;
+                    err = -EIO;
+                    goto error;
                 }
 
                 /* Save the index retrieved from LMAC */
@@ -2711,8 +2688,10 @@ int rwnx_send_scanu_req(struct rwnx_hw *rwnx_hw, struct rwnx_vif *rwnx_vif,
         #else
         ie_req = rwnx_msg_zalloc(SCANU_VENDOR_IE_REQ, TASK_SCANU, DRV_TASK_ID,
                               sizeof(struct scanu_vendor_ie_req));
-        if (!ie_req)
-            return -ENOMEM;
+        if (!ie_req) {
+            err = -ENOMEM;
+            goto error;
+        }
 
         ie_req->add_ie_len = param->ie_len;
         ie_req->vif_idx = rwnx_vif->vif_index;
@@ -2746,13 +2725,15 @@ int rwnx_send_scanu_req(struct rwnx_hw *rwnx_hw, struct rwnx_vif *rwnx_vif,
     }
 
     /* Send the SCANU_START_REQ message to LMAC FW */
-    return rwnx_send_msg(rwnx_hw, req, 1,  SCANU_START_CFM_ADDTIONAL, NULL);
+    err = rwnx_send_msg(rwnx_hw, req, 1,  SCANU_START_CFM_ADDTIONAL, NULL);
+    if (err)
+        scanning = 0;
+    return err;
 error:
+    scanning = 0;
     if (req != NULL)
         rwnx_msg_free(rwnx_hw, req);
-    if (ie_req != NULL)
-        rwnx_msg_free(rwnx_hw, ie_req);
-    return -ENOMEM;
+    return err;
 }
 
 int rwnx_send_scanu_cancel_req(struct rwnx_hw *rwnx_hw, struct scan_cancel_cfm *cfm)
