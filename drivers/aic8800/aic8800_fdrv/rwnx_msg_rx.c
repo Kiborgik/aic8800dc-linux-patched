@@ -843,6 +843,8 @@ static inline int rwnx_rx_sm_connect_ind(struct rwnx_hw *rwnx_hw,
     const u8 *extcap_ie;
     const struct ieee_types_extcap *extcap;
     struct ieee80211_channel *chan;
+    int prev_state;
+    bool is_roam;
 
     RWNX_DBG(RWNX_FN_ENTRY_STR);
 
@@ -851,6 +853,7 @@ static inline int rwnx_rx_sm_connect_ind(struct rwnx_hw *rwnx_hw,
 		return 0;
 	}
 	dev = rwnx_vif->ndev;
+	prev_state = atomic_read(&rwnx_vif->drv_conn_state);
 
 
     /* Retrieve IE addresses and lengths */
@@ -980,11 +983,22 @@ static inline int rwnx_rx_sm_connect_ind(struct rwnx_hw *rwnx_hw,
         (int)atomic_read(&rwnx_vif->drv_conn_state));
 
 
-    if (!ind->roamed) {//not roaming
-        cfg80211_connect_result(dev, (const u8 *)ind->bssid.array, req_ie,
-                                ind->assoc_req_ie_len, rsp_ie,
-                                ind->assoc_rsp_ie_len, ind->status_code,
-                                GFP_ATOMIC);
+    is_roam = rwnx_vif->sta.is_roam;
+    rwnx_vif->sta.is_roam = false;
+
+    if (prev_state == (int)RWNX_DRV_STATUS_DISCONNECTED) {
+        AICWFDBG(LOGINFO, "%s no connect pending, result dropped \r\n", __func__);
+        return 0;
+    }
+
+    if (!ind->roamed || prev_state != (int)RWNX_DRV_STATUS_CONNECTED) {//not roaming
+        if (is_roam && ind->status_code != 0)
+            cfg80211_disconnected(dev, 0, NULL, 0, 1, GFP_ATOMIC);
+        else
+            cfg80211_connect_result(dev, (const u8 *)ind->bssid.array, req_ie,
+                                    ind->assoc_req_ie_len, rsp_ie,
+                                    ind->assoc_rsp_ie_len, ind->status_code,
+                                    GFP_ATOMIC);
     }
     else {//roaming
         if(ind->status_code != 0){
@@ -1028,8 +1042,10 @@ static inline int rwnx_rx_sm_connect_ind(struct rwnx_hw *rwnx_hw,
 #endif /*LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)*/
             }
     }
-    netif_tx_start_all_queues(dev);
-    netif_carrier_on(dev);
+    if (ind->status_code == 0) {
+        netif_tx_start_all_queues(dev);
+        netif_carrier_on(dev);
+    }
 
     return 0;
 }
@@ -1079,6 +1095,7 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
     struct sm_disconnect_ind *ind = (struct sm_disconnect_ind *)msg->param;
     struct rwnx_vif *rwnx_vif = rwnx_hw->vif_table[ind->vif_idx];
     struct net_device *dev;
+    bool roaming;
 #ifdef AICWF_RX_REORDER
     struct reord_ctrl_info *reord_info, *tmp;
     const unsigned char *macaddr;
@@ -1094,6 +1111,7 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
         return 0;
     }
     dev = rwnx_vif->ndev;
+    roaming = ind->ft_over_ds || rwnx_vif->sta.is_roam;
 
 	//rwnx_cfg80211_unlink_bss(rwnx_hw, rwnx_vif);
 
@@ -1108,7 +1126,7 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
         rwnx_hw->is_p2p_connected = 0;
     /* if vif is not up, rwnx_close has already been called */
     if (rwnx_vif->up) {
-        if (!ind->ft_over_ds) {
+        if (!roaming) {
             cfg80211_disconnected(dev, ind->reason_code, NULL, 0,
                                   (ind->reason_code <= 1), GFP_ATOMIC);
         }
@@ -1147,16 +1165,17 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
 
     rwnx_txq_sta_deinit(rwnx_hw, rwnx_vif->sta.ap);
     rwnx_txq_tdls_vif_deinit(rwnx_vif);
-    #if 0
+#ifdef CONFIG_DEBUG_FS
     rwnx_dbgfs_unregister_rc_stat(rwnx_hw, rwnx_vif->sta.ap);
-    #endif
+#endif
     rwnx_vif->sta.ap->valid = false;
     rwnx_vif->sta.ap = NULL;
     rwnx_external_auth_disable(rwnx_vif);
     rwnx_chanctx_unlink(rwnx_vif);
 
 	//msleep(200);
-	atomic_set(&rwnx_vif->drv_conn_state, (int)RWNX_DRV_STATUS_DISCONNECTED);
+	if (!roaming)
+		atomic_set(&rwnx_vif->drv_conn_state, (int)RWNX_DRV_STATUS_DISCONNECTED);
     return 0;
 }
 
