@@ -226,6 +226,8 @@ static void rwnx_rx_statistic(struct rwnx_hw *rwnx_hw, struct hw_rxhdr *hw_rxhdr
     struct rwnx_rx_rate_stats *rate_stats = &sta->stats.rx_rate;
     struct rx_vector_1 *rxvect = &hw_rxhdr->hwvect.rx_vect1;
     int mpdu, ampdu, mpdu_prev, rate_idx;
+    int size = rate_stats->size;
+    int *table;
 
     /* save complete hwvect */
     sta->stats.last_rx = hw_rxhdr->hwvect;
@@ -243,7 +245,7 @@ static void rwnx_rx_statistic(struct rwnx_hw *rwnx_hw, struct hw_rxhdr *hw_rxhdr
     stats->ampdus_rx_map[ampdu] = mpdu;
 
     /* update rx rate statistic */
-    if (!rate_stats->size)
+    if (!size)
         return;
 
     if (rxvect->format_mod > FORMATMOD_NON_HT_DUP_OFDM) {
@@ -287,14 +289,19 @@ static void rwnx_rx_statistic(struct rwnx_hw *rwnx_hw, struct hw_rxhdr *hw_rxhdr
             rate_idx = N_CCK + idx - 4;
         }
     }
-    if (rate_idx < rate_stats->size) {
-        if (!rate_stats->table[rate_idx])
-            rate_stats->rate_cnt++;
-        rate_stats->table[rate_idx]++;
-        rate_stats->cpt++;
+    if (rate_idx < size) {
+        rcu_read_lock();
+        table = rcu_dereference_raw(rate_stats->table);
+        if (table) {
+            if (!table[rate_idx])
+                rate_stats->rate_cnt++;
+            table[rate_idx]++;
+            rate_stats->cpt++;
+        }
+        rcu_read_unlock();
     } else {
         wiphy_err(rwnx_hw->wiphy, "RX: Invalid index conversion => %d/%d\n",
-                  rate_idx, rate_stats->size);
+                  rate_idx, size);
     }
 #endif
 }

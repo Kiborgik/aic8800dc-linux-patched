@@ -354,6 +354,7 @@ struct rwnx_vif {
                                     the AP */
             struct rwnx_sta *tdls_sta; /* Pointer to the TDLS station */
             bool external_auth;  /* Indicate if external authentication is in progress */
+            bool is_roam;
             u8 group_cipher_type;
             u8 paired_cipher_type;
             //connected network info start
