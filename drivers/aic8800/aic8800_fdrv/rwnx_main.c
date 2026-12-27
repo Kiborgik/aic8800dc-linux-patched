@@ -2812,11 +2812,13 @@ static struct rwnx_vif *rwnx_interface_add(struct rwnx_hw *rwnx_hw,
         vif->sta.ap = NULL;
         vif->sta.tdls_sta = NULL;
         vif->sta.external_auth = false;
+        vif->sta.is_roam = false;
         break;
     case NL80211_IFTYPE_P2P_CLIENT:
         vif->sta.ap = NULL;
         vif->sta.tdls_sta = NULL;
         vif->sta.external_auth = false;
+        vif->sta.is_roam = false;
         vif->is_p2p_vif = 1;
         break;
     case NL80211_IFTYPE_MESH_POINT:
@@ -3295,6 +3297,7 @@ static int rwnx_cfg80211_change_iface(struct wiphy *wiphy,
         vif->sta.ap = NULL;
         vif->sta.tdls_sta = NULL;
         vif->sta.external_auth = false;
+        vif->sta.is_roam = false;
         break;
     case NL80211_IFTYPE_MESH_POINT:
         INIT_LIST_HEAD(&vif->ap.mpath_list);
@@ -3782,6 +3785,7 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
     struct rwnx_vif *rwnx_vif = netdev_priv(dev);
     struct sm_connect_cfm sm_connect_cfm;
     int error = 0;
+    int prev_state;
     int is_wep = ((sme->crypto.cipher_group == WLAN_CIPHER_SUITE_WEP40) ||
 	                (sme->crypto.cipher_group == WLAN_CIPHER_SUITE_WEP104) ||
 	                (sme->crypto.ciphers_pairwise[0] == WLAN_CIPHER_SUITE_WEP40) ||
@@ -3801,8 +3805,6 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 		return -EALREADY;
 	}
 #endif
-
-	atomic_set(&rwnx_vif->drv_conn_state, (int)RWNX_DRV_STATUS_CONNECTING);
 
     if(is_wep) {
         if(sme->auth_type == NL80211_AUTHTYPE_AUTOMATIC) {
@@ -3875,9 +3877,14 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
     }
 
 
+    prev_state = atomic_read(&rwnx_vif->drv_conn_state);
+    if (prev_state != (int)RWNX_DRV_STATUS_CONNECTING)
+        rwnx_vif->sta.is_roam = rwnx_vif->sta.ap != NULL;
+    atomic_set(&rwnx_vif->drv_conn_state, (int)RWNX_DRV_STATUS_CONNECTING);
+
     /* Forward the information to the LMAC */
     if ((error = rwnx_send_sm_connect_req(rwnx_hw, rwnx_vif, sme, &sm_connect_cfm)))
-        return error;
+        goto out;
 
     // Check the status
     switch (sm_connect_cfm.status)
@@ -3894,6 +3901,16 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
         default:
             error = -EIO;
             break;
+    }
+
+out:
+    if (error && prev_state != (int)RWNX_DRV_STATUS_CONNECTING) {
+        if (rwnx_vif->sta.is_roam && !rwnx_vif->sta.ap) {
+            cfg80211_disconnected(dev, 0, NULL, 0, 1, GFP_KERNEL);
+            prev_state = (int)RWNX_DRV_STATUS_DISCONNECTED;
+        }
+        rwnx_vif->sta.is_roam = false;
+        atomic_set(&rwnx_vif->drv_conn_state, prev_state);
     }
 
     return error;
@@ -3945,8 +3962,13 @@ static int rwnx_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev,
 		key_flag = true;
 		return(rwnx_send_sm_disconnect_req(rwnx_hw, rwnx_vif, reason_code));
 	}else{
-		cfg80211_connect_result(dev,  NULL, NULL, 0, NULL, 0,
-			reason_code?reason_code:WLAN_STATUS_UNSPECIFIED_FAILURE, GFP_ATOMIC);
+		if (rwnx_vif->sta.is_roam) {
+			rwnx_vif->sta.is_roam = false;
+			cfg80211_disconnected(dev, reason_code, NULL, 0, 1, GFP_ATOMIC);
+		} else {
+			cfg80211_connect_result(dev,  NULL, NULL, 0, NULL, 0,
+				reason_code?reason_code:WLAN_STATUS_UNSPECIFIED_FAILURE, GFP_ATOMIC);
+		}
 		atomic_set(&rwnx_vif->drv_conn_state, RWNX_DRV_STATUS_DISCONNECTED);
 		return 0;
 	}

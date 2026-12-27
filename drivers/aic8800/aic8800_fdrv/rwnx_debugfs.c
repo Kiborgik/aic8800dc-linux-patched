@@ -2055,13 +2055,7 @@ static void rwnx_rc_stat_work(struct work_struct *ws)
 
     } else {
         /* unregister the sta */
-        if (sta->stats.rx_rate.table) {
-            kfree(sta->stats.rx_rate.table);
-            sta->stats.rx_rate.table = NULL;
-        }
-        sta->stats.rx_rate.size = 0;
-        sta->stats.rx_rate.cpt  = 0;
-        sta->stats.rx_rate.rate_cnt = 0;
+        int *table = sta->stats.rx_rate.table;
 
         /* If fix rate was set for this station, save the configuration in case
            we reconnect to this station within RC_CONFIG_DUR msec */
@@ -2078,6 +2072,13 @@ static void rwnx_rc_stat_work(struct work_struct *ws)
 
         debugfs_remove_recursive(rwnx_debugfs->dir_sta[sta_idx]);
         rwnx_debugfs->dir_sta[sta->sta_idx] = NULL;
+
+        sta->stats.rx_rate.table = NULL;
+        sta->stats.rx_rate.size = 0;
+        sta->stats.rx_rate.cpt  = 0;
+        sta->stats.rx_rate.rate_cnt = 0;
+        synchronize_rcu();
+        kfree(table);
     }
 
     return;

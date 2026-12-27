@@ -2152,7 +2152,7 @@ struct sm_connect_ind
     /// BSSID
     struct mac_addr bssid;
     /// Flag indicating if the indication refers to an internal roaming or from a host request
-    bool_l roamed;
+    u8_l roamed;
     /// Index of the VIF for which the association process is complete
     u8_l vif_idx;
     /// Index of the STA entry allocated for the AP
