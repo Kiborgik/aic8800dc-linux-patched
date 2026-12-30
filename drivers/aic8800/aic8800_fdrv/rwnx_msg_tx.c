@@ -2296,6 +2296,20 @@ int rwnx_send_sm_connect_req(struct rwnx_hw *rwnx_hw,
     if (sme->ie_len)
         memcpy(req->ie_buf, sme->ie, sme->ie_len);
     req->ie_len = sme->ie_len;
+    if (sme->crypto.n_akm_suites &&
+        ((sme->crypto.akm_suites[0] == WLAN_AKM_SUITE_PSK) ||
+         (sme->crypto.akm_suites[0] == WLAN_AKM_SUITE_PSK_SHA256))) {
+        u8 *ies = (u8 *)req->ie_buf;
+        u8 *rsnxe = (u8 *)cfg80211_find_ie(WLAN_EID_RSNX, ies, req->ie_len);
+
+        if (rsnxe && rsnxe[1] == 1) {
+            int len = 2 + rsnxe[1];
+
+            req->ie_len -= len;
+            memmove(rsnxe, rsnxe + len, ies + req->ie_len - rsnxe);
+            memset(ies + req->ie_len, 0, len);
+        }
+    }
     req->listen_interval = rwnx_mod_params.listen_itv;
     req->dont_wait_bcmc = !rwnx_mod_params.listen_bcmc;
 
